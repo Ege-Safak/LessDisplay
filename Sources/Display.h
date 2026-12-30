@@ -18,7 +18,10 @@ typedef struct {
 
 Displays SelectDisplays(const DisplayInfo *info, size_t count);
 
+@class KeyboardBacklight;
+
 @protocol DisplayHardware <NSObject>
+- (KeyboardBacklight *)newKeyboardBacklight;
 @property (readonly) LidState lid;
 @property (readonly) BOOL sawClose, interrupted;
 - (Displays)displaysVerbose:(BOOL)verbose;
@@ -26,8 +29,7 @@ Displays SelectDisplays(const DisplayInfo *info, size_t count);
 - (BOOL)startMonitoring;
 - (void)stopMonitoring;
 - (void)noteChange;
-- (void)waitForChange;
-- (void)settle:(NSTimeInterval)seconds;
+- (void)waitForChangeUntil:(CFAbsoluteTime)deadline;
 @end
 
 @interface MacDisplay : NSObject <DisplayHardware>
@@ -50,4 +52,4 @@ Displays SelectDisplays(const DisplayInfo *info, size_t count);
 - (BOOL)restore;
 @end
 
-NSString *RunDisplayCommand(NSString *action, id<DisplayHardware> mac, KeyboardBacklight *keyboard);
+NSString *RunDisplayCommand(NSString *action, id<DisplayHardware> mac);

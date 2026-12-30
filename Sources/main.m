@@ -1,4 +1,4 @@
-#import <AppKit/AppKit.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import "Display.h"
 
 int main(int argc, char **argv) {
@@ -9,21 +9,17 @@ int main(int argc, char **argv) {
             fputs("Usage: LessDisplay [off|status|on]\n", stderr);
             return 2;
         }
-        KeyboardBacklight *keyboard = [action isEqual:@"on"] ? nil : [KeyboardBacklight new];
-        NSString *error = RunDisplayCommand(action, [MacDisplay new], keyboard);
+        NSString *error = RunDisplayCommand(action, [MacDisplay new]);
         if (!error) return 0;
         fprintf(stderr, "%s\n", error.UTF8String);
         if (gui) {
-            [NSApplication sharedApplication];
-            // A modal alert on a missing screen would prevent process exit
-            // and delay the release of the temporary display configuration.
-            if (!NSScreen.screens.count) return 1;
-            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-            NSAlert *alert = [[NSAlert alloc] init];
-            alert.messageText = @"LessDisplay";
-            alert.informativeText = error;
-            [NSApp activate];
-            [alert runModal];
+            NSBundle *bundle = NSBundle.mainBundle;
+            NSString *iconName = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+            NSURL *icon = [bundle URLForResource:iconName withExtension:nil];
+            // macOS owns the notice. Exit without waiting for a response.
+            CFUserNotificationDisplayNotice(0, kCFUserNotificationCautionAlertLevel,
+                (__bridge CFURLRef)icon, NULL, NULL, CFSTR("LessDisplay"),
+                (__bridge CFStringRef)error, CFSTR("OK"));
         }
         return 1;
     }

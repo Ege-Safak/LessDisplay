@@ -8,8 +8,9 @@
     Displays displays;
     LidState lid;
     BOOL sawClose, interrupted, monitoring, denyMonitoring, denyOff, loseExternal;
-    int waits, disables, enables, failedEnables, stops;
-    void (^event)(Fixture *), (^duringSettle)(Fixture *);
+    int waits, disables, enables, stops, keyboardClients;
+    BOOL delayOff;
+    void (^event)(Fixture *);
     float brightness;
     BOOL watching, rejectDim, noNotifications;
     int dims, restores, failedRestores;
@@ -28,9 +29,13 @@
     return self;
 }
 
+- (KeyboardBacklight *)newKeyboardBacklight {
+    keyboardClients++;
+    return [[KeyboardBacklight alloc] initWithClient:self];
+}
+
 - (NSString *)run:(NSString *)command {
-    KeyboardBacklight *keyboard = [[KeyboardBacklight alloc] initWithClient:self];
-    NSString *error = RunDisplayCommand(command, self, keyboard);
+    NSString *error = RunDisplayCommand(command, self);
     assert(!monitoring && !watching);
     return error;
 }
@@ -41,12 +46,9 @@
 - (Displays)displaysVerbose:(BOOL)verbose { (void)verbose; return displays; }
 - (BOOL)startMonitoring { monitoring = YES; return !denyMonitoring; }
 - (void)stopMonitoring { monitoring = NO; stops++; }
-- (void)settle:(NSTimeInterval)seconds {
-    assert(seconds > 0);
-    if (duringSettle) duringSettle(self);
-}
 - (void)noteChange {}
-- (void)waitForChange {
+- (void)waitForChangeUntil:(CFAbsoluteTime)deadline {
+    assert((deadline != 0) == (delayOff && !waits));
     waits++;
     assert(waits < 10); // Detect a stuck observer.
     event(self);
@@ -57,11 +59,11 @@
     if (enabled) {
         assert(scope == (monitoring ? kCGConfigureForAppOnly : kCGConfigureForSession));
         enables++;
-        if (enables <= failedEnables) return kCGErrorFailure;
     } else {
         assert(monitoring && scope == kCGConfigureForAppOnly && displays.external == MonitorReady && lid == LidOpen);
         disables++;
         if (denyOff) return kCGErrorFailure;
+        if (delayOff) return kCGErrorSuccess;
         if (loseExternal) displays.external = NoMonitor;
     }
     displays.online = enabled;
@@ -77,7 +79,7 @@
 - (float)brightnessForKeyboard:(uint64_t)key { assert(key == 10); return brightness; }
 - (BOOL)setBrightness:(float)value fadeSpeed:(int)fade commit:(BOOL)commit forKeyboard:(uint64_t)key {
     assert(!commit && !fade && key == 10);
-    if (watching || (noNotifications && !displays.online)) {
+    if (value == 0) {
         assert(lid == LidOpen && !displays.online && displays.external && value == 0);
         dims++;
         if (rejectDim) return NO;
@@ -120,21 +122,28 @@ static void displaySelection(void) {
 static void preflight(void) {
     Fixture *f = [Fixture new];
     assert(![f run:@"status"]);
+    assert(f->keyboardClients == 1);
+    f = [Fixture new];
     assert([f run:@"unknown"]);
     assert(![f run:@"on"]);
     f->lid = LidClosed;
-    assert(![f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"already closed"]);
     f->lid = LidUnknown;
-    assert([f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"lid state"]);
     f->lid = LidOpen;
     f->displays.external = MonitorAsleep;
-    assert([f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"asleep"]);
     f->displays.external = NoMonitor;
-    assert([f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"Connect an external monitor"]);
+    f->displays.external = MonitorReady;
     f->displays.online = NO;
-    assert(![f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"already disconnected"]);
     f->displays.panel = 0;
-    assert([f run:@"off"]);
+    assert([[f run:@"off"] containsString:@"No built-in display"]);
+    f->displays.online = YES; // Even a stale online flag cannot identify a panel.
+    assert([[f run:@"off"] containsString:@"No built-in display"]);
+    assert([f run:@"on"]);
+    assert(!f->keyboardClients && !f->waits);
     assert(!f->stops && !f->disables && !f->enables && !f->dims);
 
     f = [Fixture new];
@@ -148,17 +157,17 @@ static void preflight(void) {
 static void lidCycle(void) {
     Fixture *f = [Fixture new];
     f->event = ^(Fixture *mac) {
-        assert(!mac->displays.online && !mac->enables && !mac->restores);
+        assert(!mac->displays.online && !mac->enables);
         switch (mac->waits) {
             case 1: assert(mac->brightness == 0); mac->brightness = 0.9f; break;
             case 2: assert(mac->brightness == 0); mac->lid = LidClosed; break;
-            case 3: mac->brightness = 0.2f; break;
+            case 3: assert(mac->brightness == 0.9f && !mac->watching); mac->brightness = 0.2f; break;
             case 4: mac->lid = LidOpen; break; // No close notification, only readings.
         }
     };
     assert(![f run:@"off"]);
     assert(f->waits == 4 && f->disables == 1 && f->enables == 1 && f->stops == 1);
-    assert(f->dims == 2 && f->restores == 1 && f->brightness == 0.625f);
+    assert(f->dims == 2 && f->restores == 1 && f->brightness == 0.2f);
 }
 
 static void earlyRecovery(void) {
@@ -188,9 +197,20 @@ static void earlyRecovery(void) {
 
     // The user closed the lid before WindowServer confirmed the disconnect.
     f = [Fixture new];
-    f->duringSettle = ^(Fixture *mac) { if (!mac->waits) mac->lid = LidClosed; };
-    f->event = ^(Fixture *mac) { mac->lid = LidOpen; };
-    assert(![f run:@"off"] && f->enables == 1 && f->waits == 1 && !f->dims);
+    f->delayOff = YES;
+    f->event = ^(Fixture *mac) {
+        mac->displays.online = NO;
+        mac->lid = mac->waits == 1 ? LidClosed : LidOpen;
+    };
+    assert(![f run:@"off"] && f->enables == 1 && f->waits == 2 && !f->dims);
+
+    // Unplugging the external monitor ends the session even with a closed lid.
+    f = [Fixture new];
+    f->event = ^(Fixture *mac) {
+        if (mac->waits == 1) mac->lid = LidClosed;
+        else mac->displays.external = NoMonitor;
+    };
+    assert(![f run:@"off"] && f->waits == 2 && !f->enables && f->restores == 1);
 
     // Loss of the lid sensor must not strand the app in its waiting loop.
     f = [Fixture new];
@@ -203,9 +223,15 @@ static void earlyRecovery(void) {
     assert(![f run:@"on"] && f->enables == 1 && !f->dims && !f->stops);
 }
 
-static void keyboardAndRetries(void) {
+static void keyboard(void) {
     Fixture *f = [Fixture new];
-    f->duringSettle = ^(Fixture *mac) { if (!mac->waits) mac->brightness = 0.25f; };
+    f->delayOff = YES;
+    f->event = ^(Fixture *mac) {
+        if (mac->waits == 1) {
+            mac->brightness = 0.25f;
+            mac->displays.online = NO;
+        } else mac->sawClose = YES;
+    };
     assert(![f run:@"off"] && f->brightness == 0.625f);
 
     f = [Fixture new];
@@ -218,7 +244,19 @@ static void keyboardAndRetries(void) {
         if (mac->waits == 1) mac->brightness = 0.5f;
         else mac->sawClose = YES;
     };
-    assert(![f run:@"off"] && f->dims == 1 && f->restores == 1 && f->brightness == 0);
+    assert(![f run:@"off"] && f->dims == 1 && !f->restores && f->brightness == 0);
+
+    f = [Fixture new];
+    f->event = ^(Fixture *mac) {
+        mac->sawClose = YES;
+        mac->brightness = 0.3f; // New automatic level before either callback ran.
+    };
+    assert(![f run:@"off"] && f->brightness == 0.3f && !f->restores);
+
+    f = [Fixture new];
+    f->failedRestores = 1;
+    f->event = ^(Fixture *mac) { mac->lid = mac->waits == 1 ? LidClosed : LidOpen; };
+    assert(![f run:@"off"] && f->restores == 2 && f->brightness == 0.625f);
 
     f = [Fixture new];
     f->brightness = NAN;
@@ -228,14 +266,8 @@ static void keyboardAndRetries(void) {
     assert(![f run:@"off"] && f->dims == 1 && !f->restores);
 
     f = [Fixture new];
-    f->failedEnables = f->failedRestores = 2;
-    assert(![f run:@"off"] && f->enables == 3 && f->restores == 3 && f->brightness == 0.625f);
-
-    f = [Fixture new];
-    f->failedEnables = f->failedRestores = 10;
-    NSString *error = [f run:@"off"];
-    assert([error containsString:@"screen"] && [error containsString:@"keyboard"]);
-    assert(f->enables == 5 && f->restores == 3);
+    f->failedRestores = 1;
+    assert(![f run:@"off"] && f->restores == 1 && f->stops == 1);
 }
 
 int main(void) {
@@ -244,7 +276,7 @@ int main(void) {
         preflight();
         lidCycle();
         earlyRecovery();
-        keyboardAndRetries();
+        keyboard();
         puts("All simulated display and keyboard checks passed.");
     }
 }

@@ -4,7 +4,7 @@ BINARY := $(APP)/Contents/MacOS/$(NAME)
 SOURCES := $(wildcard Sources/*.m)
 MIN_MACOS := $(shell plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 FLAGS := -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=$(MIN_MACOS) -ISources
-FRAMEWORKS := -framework AppKit -framework CoreGraphics -framework IOKit
+FRAMEWORKS := -framework Foundation -framework CoreGraphics -framework IOKit
 
 .PHONY: all check test status
 all: $(BINARY)

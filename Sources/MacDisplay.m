@@ -22,14 +22,17 @@ Displays SelectDisplays(const DisplayInfo *info, size_t count) {
     return state;
 }
 
+static const int signals[] = {SIGINT, SIGTERM, SIGHUP};
+enum { signalCount = sizeof(signals) / sizeof(signals[0]) };
+
 @implementation MacDisplay {
     CGError (*_listAll)(uint32_t, CGDirectDisplayID *, uint32_t *);
     CGError (*_setEnabled)(CGDisplayConfigRef, CGDirectDisplayID, bool);
     io_service_t _root;
     IONotificationPortRef _port;
     io_object_t _token;
-    BOOL _watchingDisplays, _pendingChange;
-    NSMutableArray<dispatch_source_t> *_signals;
+    BOOL _watchingDisplays, _pendingChange, _waiting;
+    dispatch_source_t _signals[signalCount];
 }
 
 @synthesize interrupted = _interrupted, sawClose = _sawClose;
@@ -46,6 +49,10 @@ Displays SelectDisplays(const DisplayInfo *info, size_t count) {
         _setEnabled = dlsym(sky, "CGSConfigureDisplayEnabled") ?: dlsym(sky, "SLSConfigureDisplayEnabled");
     }
     return self;
+}
+
+- (KeyboardBacklight *)newKeyboardBacklight {
+    return [KeyboardBacklight new];
 }
 
 - (LidState)lid {
@@ -127,10 +134,9 @@ static void displayEvent(CGDirectDisplayID display, CGDisplayChangeSummaryFlags 
     if (CGDisplayRegisterReconfigurationCallback(displayEvent, (__bridge void *)self)) return NO;
     _watchingDisplays = YES;
 
-    _signals = [NSMutableArray array];
     __weak MacDisplay *weakSelf = self;
-    for (NSNumber *number in @[@(SIGINT), @(SIGTERM), @(SIGHUP)]) {
-        int sig = number.intValue;
+    for (int i = 0; i < signalCount; i++) {
+        int sig = signals[i];
         dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, sig, 0,
                                                            dispatch_get_main_queue());
         if (!source) return NO;
@@ -140,18 +146,18 @@ static void displayEvent(CGDirectDisplayID display, CGDisplayChangeSummaryFlags 
             if (mac) mac->_interrupted = YES;
             [mac noteChange];
         });
-        [_signals addObject:source];
+        _signals[i] = source;
         dispatch_activate(source);
     }
     return YES;
 }
 
 - (void)stopMonitoring {
-    for (dispatch_source_t source in _signals) {
-        dispatch_source_cancel(source);
-        signal((int)dispatch_source_get_handle(source), SIG_DFL);
+    for (int i = 0; i < signalCount && _signals[i]; i++) {
+        dispatch_source_cancel(_signals[i]);
+        signal(signals[i], SIG_DFL);
+        _signals[i] = nil;
     }
-    _signals = nil;
     if (_watchingDisplays) CGDisplayRemoveReconfigurationCallback(displayEvent, (__bridge void *)self);
     _watchingDisplays = NO;
     if (_token) IOObjectRelease(_token);
@@ -165,17 +171,19 @@ static void displayEvent(CGDirectDisplayID display, CGDisplayChangeSummaryFlags 
     if (_root) IOObjectRelease(_root);
 }
 
+// All events arrive on the main queue, including keyboard and signal callbacks.
 - (void)noteChange {
     _pendingChange = YES;
+    if (_waiting) CFRunLoopStop(CFRunLoopGetMain());
 }
 
-- (void)waitForChange {
-    // Stay responsive to callbacks, and recheck after a missed wake or hot-plug event.
-    if (!_pendingChange) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, true);
+- (void)waitForChangeUntil:(CFAbsoluteTime)deadline {
+    if (!_pendingChange) {
+        _waiting = YES;
+        if (deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, deadline - CFAbsoluteTimeGetCurrent(), false);
+        else CFRunLoopRun();
+        _waiting = NO;
+    }
     _pendingChange = NO;
-}
-
-- (void)settle:(NSTimeInterval)seconds {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 }
 @end

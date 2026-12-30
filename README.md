@@ -14,9 +14,9 @@ I use my MacBook with an external monitor. Closing the lid cuts off the built-in
 
 I didn’t want to install BetterDisplay for one feature, so I built LessDisplay.
 
-With your external monitor connected and awake, **open LessDisplay** to disconnect the built-in display and turn off the keyboard backlight.
+With your external monitor connected and awake, **launch LessDisplay** to disconnect the built-in display and turn off the keyboard backlight.
 
-**Close and reopen the lid** to restore both. LessDisplay then quits.
+**Close and reopen the lid** to restore the built-in display and keyboard backlight.
 
 ## Installation
 
@@ -26,9 +26,9 @@ Unzip the download and move `LessDisplay.app` to **Applications**.
 
 On **base M3 MacBooks**, [BetterDisplay warns](https://betterdisplay.pro/guide/interface-reference/settings/displays/overview/connections/) that reconnecting the built-in display can require a restart.
 
-## Development
+## Resource use
 
-LessDisplay uses Apple’s private SkyLight and CoreBrightness frameworks. Run `make check` to build and test the app, or `make status` to inspect your setup without changing it.
+LessDisplay waits for macOS events without polling. In a test on an M4 MacBook, it showed 0.0% CPU while idle and had a memory footprint of about 3.5 MiB (8.4 MiB resident).
 
 ## Support
 

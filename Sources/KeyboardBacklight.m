@@ -4,7 +4,7 @@
 @implementation KeyboardBacklight {
     id<KeyboardLightClient> _client;
     uint64_t _key;
-    float _initial;
+    float _previous;
     BOOL _watching, _changed;
 }
 
@@ -25,8 +25,8 @@
         _key = number.unsignedLongLongValue;
         if (![client isKeyboardBuiltIn:_key]) continue;
         // Capture the normalized setting before the display transition can change it.
-        _initial = [client brightnessForKeyboard:_key];
-        if (!(_initial >= 0 && _initial <= 1)) return nil;
+        _previous = [client brightnessForKeyboard:_key];
+        if (!(_previous >= 0 && _previous <= 1)) return nil;
         _client = client;
         return self;
     }
@@ -34,7 +34,6 @@
 }
 
 - (void)watch:(dispatch_block_t)onChange {
-    // The session also checks periodically on macOS versions without notifications.
     if (![_client respondsToSelector:@selector(registerNotificationForKeys:keyboardID:block:)] ||
         ![_client respondsToSelector:@selector(unregisterKeyboardNotificationBlock)]) return;
     _watching = YES;
@@ -46,6 +45,8 @@
     float value = [_client brightnessForKeyboard:_key];
     if (value == 0) return YES; // Ignore notifications caused by our own write.
     if (!(value > 0 && value <= 1)) return NO;
+    // Remember a newer brightness selected while the lid was open.
+    if (_changed) _previous = value;
     if (![_client setBrightness:0 fadeSpeed:0 commit:NO forKeyboard:_key]) return NO;
     _changed = YES;
     return YES;
@@ -54,7 +55,12 @@
 - (BOOL)restore {
     if (_watching) [_client unregisterKeyboardNotificationBlock];
     _watching = NO;
-    if (_changed && ![_client setBrightness:_initial fadeSpeed:0 commit:NO forKeyboard:_key]) return NO;
+    if (!_changed) return YES;
+    // Only undo our own zero. Leave newer system or user adjustments alone.
+    float current = [_client brightnessForKeyboard:_key];
+    if (!(current >= 0 && current <= 1)) return NO;
+    if (current == 0 && _previous > 0 &&
+        ![_client setBrightness:_previous fadeSpeed:0 commit:NO forKeyboard:_key]) return NO;
     _changed = NO;
     return YES;
 }
